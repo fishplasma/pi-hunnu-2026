@@ -152,12 +152,3 @@ Pi 版本：1.5.2
 1. 正常：plan 执行中 + goal 运行时，`/status` 与 widget 均正确显示步骤完成度与 goal 轮次/花费。
 2. 边界：两者都未激活显示空态；状态文件损坏时显示空态不崩溃。
 3. 回归：只读不写（`.pi/plans/` 与 goal 状态无改动）；widget 关闭/开启不影响 plan 与 goal 运行；不加载扩展无 `/status`。
-
-## 3. 正交性与并行演进（实践07 分工规则）
-
-- **一人一模块一目录**：`.pi/extensions/web-memory/`（A）、`.pi/extensions/session-insights/`（B）、`.pi/extensions/autonomy/`（C）。目录内按子功能分文件；公共工具函数先目录内复用，跨目录需求先复制，确有必要再由组长统一抽取，避免三人同改一文件。
-- **跨组边界约定**（组长定一次，全组遵守）：输出目录互不重叠——A 写 `.pi/memory/`，B 写 `docs/journal/`、history 索引缓存，C 写 `.pi/plans/` 与 goal 状态；B 对会话 JSONL 只读；C 的 status 不读 B 的索引；settings 配置键各用模块名前缀。
-- **独立可验证**：每个模块都能单独 `pi -e <路径>` 加载演示，不依赖其他人进度；各子功能的三条验收条件即"完成定义"。
-- **集成演示**（证明同装互不干扰）：A 查资料写代码 → C `/plan` 出计划审批后 `/goal` 自动跑 → B `/worktree` 开并行分支、`/history` 找回早上讨论 → C `/status` 看进度 → 收工 B `/daily` 出日报（含 token 花费）。
-- **实现路线一致**：全部走扩展接口，不改 `packages/coding-agent` 源码。理由：扩展 API 已覆盖全部所需（工具注册、命令注册、系统提示注入、exec、生命周期事件、UI）；不改源码则上游升级、评审、三人合并最省事；课程考察点也是扩展能力。已识别并规避的"想改源码"冲动：B 想加核心搜索命令、C 想挂 shutdown 自动写报告、worktree 想原地切换 cwd——分别用扩展命令、命令触发、新终端拉起替代。
-- **C 模块内部顺序**：先 goal（风险最高：完成判定、上限、可停性），plan 蹭官方示例起步，status 最后收尾。
