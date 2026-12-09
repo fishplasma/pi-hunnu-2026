@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -157,6 +157,7 @@ describe("web-memory search history", () => {
 			ts: 1_765_000_000_000,
 			query: "DeepSeek 搜索 计费",
 			elapsedMs: 1234,
+			kind: "search",
 			results: [{ title: "指南", url: "https://a.example/", snippet: "摘要" }],
 		};
 		await recordSearch(cwd, entry);
@@ -167,6 +168,18 @@ describe("web-memory search history", () => {
 
 		expect(loadHistory(cwd)).toEqual([entry, entry2]);
 		expect(loadHistory(join(cwd, "missing"))).toEqual([]);
+	});
+
+	it("defaults the kind of old records without one to search", async () => {
+		mkdirSync(join(cwd, ".pi"), { recursive: true });
+		appendFileSync(
+			join(cwd, ".pi", "web-search-history.jsonl"),
+			`${JSON.stringify({ id: "old-1", session: "s", ts: 1, query: "q", elapsedMs: 5, results: [] })}\n`,
+			"utf8",
+		);
+		expect(loadHistory(cwd)).toEqual([
+			{ id: "old-1", session: "s", ts: 1, query: "q", elapsedMs: 5, kind: "search", results: [] },
+		]);
 	});
 
 	it("bills per successful request and formats the cost", () => {
@@ -210,6 +223,19 @@ describe("web-memory search toggle", () => {
 		);
 		expect(result.isError).toBe(true);
 		expect(resultText(result.content)).toContain("[web_search error] disabled");
+	});
+
+	it("gates the deepseek fetch route behind the same flag", async () => {
+		const result = await createWebFetchTool().execute(
+			"t6",
+			{ url: "https://a.example/page", provider: "deepseek" },
+			undefined,
+			undefined,
+			toolContext,
+		);
+		expect(result.isError).toBe(true);
+		expect(resultText(result.content)).toContain("[web_fetch error] disabled");
+		expect(resultText(result.content)).toContain("/websearch");
 	});
 });
 

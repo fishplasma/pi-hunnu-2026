@@ -13,14 +13,19 @@ import type { SearchResult } from "./search.ts";
 /** DeepSeek 计费单价：$0.75 每 1000 次成功请求。 */
 export const SEARCH_COST_USD = 0.00075;
 
+export type HistoryKind = "search" | "fetch";
+
 export interface SearchHistoryEntry {
 	id: string;
 	/** 记录发生时的 pi 会话 id */
 	session: string;
 	/** 完成时间（epoch ms） */
 	ts: number;
+	/** search 存关键词，fetch 存 URL */
 	query: string;
 	elapsedMs: number;
+	/** 计费来源：search 或 fetch（DeepSeek 两者同价） */
+	kind: HistoryKind;
 	results: SearchResult[];
 }
 
@@ -70,12 +75,15 @@ export function loadHistory(cwd: string): SearchHistoryEntry[] {
 				if (typeof result.title !== "string" || typeof result.url !== "string" || typeof result.snippet !== "string") continue;
 				results.push({ title: result.title, url: result.url, snippet: result.snippet });
 			}
+			// kind 是后加的字段：旧记录没有，默认按 search 计。
+			const kind = record.kind === "fetch" ? "fetch" : "search";
 			entries.push({
 				id: record.id,
 				session: record.session,
 				ts: record.ts,
 				query: record.query,
 				elapsedMs: record.elapsedMs,
+				kind,
 				results,
 			});
 		} catch {
@@ -104,15 +112,16 @@ export function truncate(text: string, max: number): string {
 	return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** 记录列表里的一行标签。 */
+/** 记录列表里的一行标签。fetch 记录的 query 是 URL，所以放宽截断并标注类型。 */
 export function entryLabel(entry: SearchHistoryEntry): string {
-	return `[${formatTime(entry.ts)}] ${truncate(entry.query, 32)}（${entry.results.length} 条，${formatCost(1)}）`;
+	const kindMark = entry.kind === "fetch" ? "抓取" : "搜索";
+	return `[${formatTime(entry.ts)}] ${kindMark} ${truncate(entry.query, entry.kind === "fetch" ? 48 : 32)}（${entry.results.length} 条，${formatCost(1)}）`;
 }
 
 /** 一条记录的详情：query、会话、耗时、花费与全部结果。 */
 export function entryDetail(entry: SearchHistoryEntry): string {
 	return [
-		`时间：${formatTime(entry.ts)}`,
+		`时间：${formatTime(entry.ts)}（${entry.kind === "fetch" ? "DeepSeek 抓取" : "web_search"}）`,
 		`query：${entry.query}`,
 		`会话：${entry.session}`,
 		`耗时：${(entry.elapsedMs / 1000).toFixed(1)}s；结果 ${entry.results.length} 条（${formatCost(1)}）`,

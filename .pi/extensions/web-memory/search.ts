@@ -25,6 +25,8 @@ export interface SearchOutcome {
 export const SEARCH_TIMEOUT_MS = 15_000;
 export const MAX_SEARCH_BYTES = 1_000_000;
 const DEEPSEEK_ENDPOINT = "https://api.deepseek.com/v1/tools/search";
+const DEEPSEEK_FETCH_ENDPOINT = "https://api.deepseek.com/v1/tools/fetch";
+const FETCH_TIMEOUT_MS = 30_000;
 /** API contract: the query is limited to 128 Unicode characters. */
 export const MAX_QUERY_CHARS = 128;
 
@@ -64,6 +66,46 @@ export async function searchWeb(query: string, count: number, signal?: AbortSign
 	const results = parseDeepSeekResults(payload, count);
 	if (results.length === 0) throw new WebRequestError("parse", "DeepSeek 搜索未返回可解析的结果");
 	return { source: "deepseek", results };
+}
+
+export interface DeepSeekFetchOutcome {
+	title: string;
+	/** 页面正文，DeepSeek 已转换为 Markdown。 */
+	content: string;
+}
+
+/** Fetch one page through DeepSeek's Fetch API; billed like search, so it sits behind the same toggle. */
+export async function deepseekFetch(url: string, signal?: AbortSignal): Promise<DeepSeekFetchOutcome> {
+	const apiKey = resolveDeepSeekApiKey();
+	if (!apiKey) {
+		throw new WebRequestError(
+			"invalid_input",
+			"未找到 DeepSeek 密钥：请在 AI Provider 设置中添加 deepseek（/login），或设置 DEEPSEEK_API_KEY 环境变量",
+		);
+	}
+	const response = await requestText(DEEPSEEK_FETCH_ENDPOINT, {
+		method: "POST",
+		body: JSON.stringify({ url }),
+		headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+		timeoutMs: FETCH_TIMEOUT_MS,
+		maxBytes: MAX_SEARCH_BYTES,
+		signal,
+	});
+	let payload: unknown;
+	try {
+		// Trust boundary: the payload comes from DeepSeek's API over TLS.
+		payload = JSON.parse(response.body);
+	} catch {
+		throw new WebRequestError("parse", "DeepSeek 抓取返回了无法解析的 JSON");
+	}
+	if (typeof payload !== "object" || payload === null) {
+		throw new WebRequestError("parse", "DeepSeek 抓取返回了意外的响应结构");
+	}
+	const record = payload as Record<string, unknown>;
+	const title = typeof record.title === "string" ? record.title.trim() : "";
+	const content = typeof record.content === "string" ? record.content.trim() : "";
+	if (content === "") throw new WebRequestError("parse", `DeepSeek 抓取未返回正文：${url}`);
+	return { title, content };
 }
 
 /** `summary` is documented as 600-800 characters and written for models; keep it whole at most. */

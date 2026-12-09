@@ -8,6 +8,9 @@
 
 import { Type } from "typebox";
 import type { AgentToolResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { deepseekFetch } from "./search.ts";
+import { recordSearch } from "./search-history.ts";
+import { isSearchEnabled } from "./search-toggle.ts";
 import { htmlToText } from "./html-text.ts";
 import { requestText, WebRequestError, type TextResponse } from "./request-text.ts";
 
@@ -23,6 +26,12 @@ const WebFetchParams = Type.Object({
 			description: `返回正文的最大字符数（默认 ${DEFAULT_MAX_CHARS}，上限 ${MAX_CHARS_CAP}）`,
 			minimum: 1,
 			maximum: MAX_CHARS_CAP,
+		}),
+	),
+	provider: Type.Optional(
+		Type.Union([Type.Literal("direct"), Type.Literal("deepseek")], {
+			description:
+				'抓取方式：direct（默认，本地提取正文，免费）；deepseek（官方抓取 API，返回 Markdown，对 JS 渲染页/中文页更好，按成功请求计费，需用户在 /websearch 启用）',
 		}),
 	),
 });
@@ -127,12 +136,13 @@ export function createWebFetchTool(): ToolDefinition<typeof WebFetchParams, WebF
 			"抓取一个 URL 并返回页面的可读正文（标题 + 提取后的文本），而不是 HTML 源码。" +
 			"HTML 会被提取为纯文本；纯文本/JSON/XML 直接返回；PDF 等二进制内容被拒绝。" +
 			"下载上限 3MB，请求超时 15 秒，返回正文默认最多 20000 字符（maxChars 最多 50000），超长会截断并明示“已截断”。" +
-			"优先抓取 web_search 返回的 URL。",
-		promptSnippet: "web_fetch: 抓取 URL 并返回提取后的页面正文",
+			"优先抓取 web_search 返回的 URL。" +
+			'provider 默认 direct（免费本地提取）；direct 提取失败（如 JS 渲染页）时，若用户已启用 web_search，可用 provider:"deepseek" 重试（DeepSeek 官方抓取，返回 Markdown，按成功请求计费）。',
+		promptSnippet: "web_fetch: 抓取 URL 并返回提取后的页面正文（direct 免费默认；deepseek 路由计费，需用户启用）",
 		parameters: WebFetchParams,
 		outputSchema: WebFetchOutput,
 		annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
-		execute: async (_toolCallId, params, signal) => {
+		execute: async (toolCallId, params, signal, _onUpdate, ctx) => {
 			const limit = Math.min(params.maxChars ?? DEFAULT_MAX_CHARS, MAX_CHARS_CAP);
 			let url: URL;
 			try {
@@ -142,6 +152,19 @@ export function createWebFetchTool(): ToolDefinition<typeof WebFetchParams, WebF
 			}
 			if (url.protocol !== "http:" && url.protocol !== "https:") {
 				return errorResult(params.url, new WebRequestError("invalid_input", `仅支持 http/https，收到 ${url.protocol}`));
+			}
+			if (params.provider === "deepseek") {
+				// 计费守卫：deepseek 路由按成功请求计费，与 web_search 共用 /websearch 的 opt-in。
+				if (!isSearchEnabled()) {
+					return errorResult(
+						params.url,
+						new WebRequestError(
+							"disabled",
+							"provider:\"deepseek\" 未启用（DeepSeek 抓取按成功请求计费）。请告知用户运行 /websearch 启用后再试，或改用默认的 direct 方式，不要自行重试。",
+						),
+					);
+				}
+				return fetchViaDeepSeek(toolCallId, params.url, url.href, limit, signal, ctx);
 			}
 			try {
 				const response = await requestText(url.href, {
@@ -166,12 +189,68 @@ export function createWebFetchTool(): ToolDefinition<typeof WebFetchParams, WebF
 	};
 }
 
+/** DeepSeek 抓取路由：返回 Markdown 正文，成功后计入搜索历史（与搜索同价）。 */
+async function fetchViaDeepSeek(
+	toolCallId: string,
+	rawUrl: string,
+	url: string,
+	limit: number,
+	signal: AbortSignal | undefined,
+	ctx: { cwd: string; sessionManager: { getSessionId(): string } },
+): Promise<AgentToolResult<WebFetchDetails>> {
+	try {
+		const started = Date.now();
+		const outcome = await deepseekFetch(url, signal);
+		// 计入历史供 /websearch 展示花费；写失败不影响已成功的抓取。
+		await recordSearch(ctx.cwd, {
+			id: toolCallId,
+			session: ctx.sessionManager.getSessionId(),
+			ts: started,
+			query: url,
+			elapsedMs: Date.now() - started,
+			kind: "fetch",
+			results: [{ title: outcome.title || url, url, snippet: outcome.content }],
+		}).catch(() => {});
+		const truncated = outcome.content.length > limit;
+		const text = truncated ? outcome.content.slice(0, limit) : outcome.content;
+		return {
+			content: [
+				{
+					type: "text",
+					text: [
+						`标题: ${outcome.title || url}`,
+						`URL: ${url} (HTTP 200, DeepSeek 抓取, Markdown)`,
+						`正文 (${text.length} 字符):`,
+						text,
+						...(truncated ? ["", truncationNotice(limit, outcome.content.length)] : []),
+					].join("\n"),
+				},
+			],
+			details: {
+				url: rawUrl,
+				finalUrl: url,
+				title: outcome.title,
+				contentType: "text/markdown",
+				status: 200,
+				truncated,
+				length: text.length,
+			},
+		};
+	} catch (error) {
+		return errorResult(rawUrl, error);
+	}
+}
+
 function fetchHtml(url: string, response: TextResponse, limit: number) {
 	const page = htmlToText(response.body);
 	if (page.text.length < 40) {
 		return errorResult(
 			url,
-			new WebRequestError("parse", `从 ${response.finalUrl} 仅提取到 ${page.text.length} 字符正文；页面可能由 JavaScript 渲染或有反爬措施`),
+			new WebRequestError(
+				"parse",
+				`从 ${response.finalUrl} 仅提取到 ${page.text.length} 字符正文；页面可能由 JavaScript 渲染或有反爬措施。` +
+					'若用户已启用 web_search，可用 provider:"deepseek" 重试本 URL。',
+			),
 		);
 	}
 	const truncated = page.text.length > limit;

@@ -108,6 +108,7 @@ export function createWebSearchTool(): ToolDefinition<typeof WebSearchParams, We
 					ts: started,
 					query,
 					elapsedMs: Date.now() - started,
+					kind: "search",
 					results: outcome.results.map((result) => ({ ...result })),
 				}).catch(() => {});
 				return {

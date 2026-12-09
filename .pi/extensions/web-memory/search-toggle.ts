@@ -16,7 +16,7 @@ import { formatCost, loadHistory } from "./search-history.ts";
 import { resolveDeepSeekApiKey } from "./search.ts";
 
 const CONFIG_FILE = "web-memory.json";
-const BILLING_NOTE = "DeepSeek 搜索 API 按成功请求计费（约 $0.75 / 1000 次），密钥复用 AI Provider 中的 DeepSeek 平台密钥。";
+const BILLING_NOTE = "DeepSeek 搜索与抓取 API 均按成功请求计费（约 $0.75 / 1000 次），密钥复用 AI Provider 中的 DeepSeek 平台密钥；启用后 web_search 与 web_fetch 的 deepseek 路由才可用。";
 
 export function searchTogglePath(): string {
 	return path.join(getAgentDir(), CONFIG_FILE);
