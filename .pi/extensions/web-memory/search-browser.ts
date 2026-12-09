@@ -12,6 +12,7 @@ import { matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
 import type { Component, KeybindingsManager, TUI } from "@earendil-works/pi-tui";
 import { entryDetail, entryLabel, formatCost, formatTime } from "./search-history.ts";
 import type { SearchHistoryEntry } from "./search-history.ts";
+import { ScrollWindow } from "./scroll-window.ts";
 
 // render() 在内容区之外还输出 4 行：标题、标题后空行、hint 前空行、hint。
 const HINT_LINES = 4;
@@ -19,44 +20,6 @@ const HINT_LINES = 4;
 const MIN_ROWS = 6;
 
 type ViewMode = "entries" | "results" | "detail";
-
-/** 滚动窗口：只保存偏移，行数与总数在每次操作时传入（终端高度可变）。 */
-class ScrollWindow {
-	private offset = 0;
-
-	reveal(index: number, rows: number, total: number): void {
-		if (index < this.offset) this.offset = index;
-		if (index >= this.offset + rows) this.offset = index - rows + 1;
-		this.clamp(rows, total);
-	}
-
-	scrollUp(rows: number, total: number): void {
-		this.offset -= 1;
-		this.clamp(rows, total);
-	}
-
-	scrollDown(rows: number, total: number): void {
-		this.offset += 1;
-		this.clamp(rows, total);
-	}
-
-	end(rows: number, total: number): void {
-		this.offset = total - rows;
-		this.clamp(rows, total);
-	}
-
-	reset(): void {
-		this.offset = 0;
-	}
-
-	top(): number {
-		return this.offset;
-	}
-
-	clamp(rows: number, total: number): void {
-		this.offset = Math.max(0, Math.min(this.offset, Math.max(0, total - rows)));
-	}
-}
 
 export class SearchHistoryBrowser implements Component {
 	readonly capturesViewportInput = true;
