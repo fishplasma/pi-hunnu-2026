@@ -47,3 +47,4 @@ plans/
 collect.sh
 packages/agent/docs/extensions/pi-server-artifact/index.md
 .pi/web-search-history.jsonl
+.pi/memory/
