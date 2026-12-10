@@ -4,9 +4,9 @@
 
 | 命令 | 作用 |
 |---|---|
-| `/worktree new <name> [--open]` | 创建 worktree + 同名分支，打印 cd/启动命令，`--open` 尝试在新终端启动 |
+| `/worktree new <name> [--reuse] [--open]` | 创建 worktree + 同名分支；分支已存在时询问（或 `--reuse`）是否复用它，打印 cd/启动命令 |
 | `/worktree list` | 列出 worktree、分支、最近会话（会话名 / 时间 / 消息数） |
-| `/worktree remove <name> [--force]` | 删除 worktree（保留分支），拒绝主工作树与当前工作树 |
+| `/worktree remove <name> [--force] [--delete-branch]` | 删除 worktree；默认保留分支，`--delete-branch` 一并删除；拒绝主工作树与当前工作树 |
 | `/daily [date] [--week] [--yes]` | 聚合指定日/周的会话与 git 提交，写入 `docs/journal/` |
 | `/history <keyword> [--limit N]` | 全量会话正文搜索，`ctx.ui.select` 选中后 `ctx.switchSession()` |
 
@@ -26,7 +26,8 @@
 - **模板**：`.pi/templates/daily.md`、`.pi/templates/weekly.md`，占位符 `{{title}}`、`{{label}}`、`{{range}}`、`{{generated_at}}`、`{{totals}}`、`{{sessions}}`、`{{commits}}`、`{{git_note}}`。没有模板时用内置格式。
 - **非交互模式**：`/daily` 需要 `--yes` 才写文件（没有 UI 无法确认）；`/history`、`/worktree list` 直接打印文本。
 - **cwd 不变**：pi 的会话 cwd 在创建时固定，扩展改不了当前进程目录，因此 `/worktree` 只打印新目录的启动命令，不做“原地切换”。
-- **重名保护**：分支或 worktree 已存在、目标目录已存在时直接报错，不覆盖。
+- **重名保护**：分支或 worktree 已存在、目标目录已存在时不会静默覆盖。分支存在但没有 worktree 挂载时（典型来源是 `remove` 保留了分支）：交互模式会询问是否复用该分支；脚本模式用 `--reuse`。
+- **分支生命周期**：`remove` 默认保留分支（`git worktree remove` 的原生语义）；要连分支一起删，用 `--delete-branch`（未合并的分支需要 `--force` 才会 `-D`）。
 - **未提交修改**：创建前 `git status --porcelain` 检测，有修改时 `ctx.ui.confirm`；`remove` 时目标不干净默认拒绝，`--force` 可强制。
 
 ## 已知限制

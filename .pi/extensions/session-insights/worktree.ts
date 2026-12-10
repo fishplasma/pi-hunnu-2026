@@ -21,9 +21,12 @@ import {
 
 const USAGE = [
 	"用法:",
-	"  /worktree new <name> [--open]   创建 worktree 与同名分支",
-	"  /worktree list                  列出 worktree、分支与最近会话",
-	"  /worktree remove <name> [--force]  删除 worktree（保留分支）",
+	"  /worktree new <name> [--reuse] [--open]    创建 worktree（默认新建同名分支）",
+	"  /worktree list                             列出 worktree、分支与最近会话",
+	"  /worktree remove <name> [--force] [--delete-branch]  删除 worktree（默认保留分支）",
+	"",
+	"--reuse          分支已存在时在它上面创建 worktree，而不是报错",
+	"--delete-branch  remove 时一并删除分支（未合并需要 --force）",
 ].join("\n");
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
@@ -99,6 +102,7 @@ async function createWorktree(
 	ctx: ExtensionCommandContext,
 	name: string,
 	open: boolean,
+	reuse: boolean,
 ): Promise<void> {
 	if (!NAME_PATTERN.test(name) || name.includes("..") || name.endsWith("/")) {
 		emit(ctx, `无效的 worktree 名称: ${name}\n名称只能包含字母、数字、. _ - /，且不能以 - 或 / 开头。`, "error");
@@ -112,15 +116,32 @@ async function createWorktree(
 	}
 
 	const branchCheck = await runGit(pi, root, ["rev-parse", "--verify", `refs/heads/${name}`]);
-	if (branchCheck.ok) {
-		emit(ctx, `分支 ${name} 已存在，未创建任何内容（不覆盖）。`, "error");
+	const branchExists = branchCheck.ok;
+	const entries = await listWorktrees(pi, root);
+	const owner = entries.find((entry) => entry.branch === name);
+	if (owner) {
+		emit(ctx, `分支 ${name} 已被 worktree ${owner.path} 使用，未创建任何内容。`, "error");
 		return;
 	}
 
-	const entries = await listWorktrees(pi, root);
-	if (entries.some((entry) => entry.branch === name)) {
-		emit(ctx, `已存在使用分支 ${name} 的 worktree，未创建任何内容（不覆盖）。`, "error");
-		return;
+	let reuseBranch = branchExists && reuse;
+	if (branchExists && !reuse) {
+		if (ctx.hasUI) {
+			reuseBranch = await ctx.ui.confirm(
+				`分支 ${name} 已存在`,
+				`该分支当前没有挂载 worktree（通常是上次 /worktree remove 时保留了分支）。\n是否在现有分支上创建 worktree？\n\n选「否」不会改动任何内容；也可以先 git branch -D ${name} 再重建。`,
+			);
+		}
+		if (!reuseBranch) {
+			emit(
+				ctx,
+				`分支 ${name} 已存在，未创建任何内容（不覆盖）。\n` +
+					`在现有分支上创建 worktree: /worktree new ${name} --reuse\n` +
+					`删除该分支: git branch -D ${name}`,
+				"error",
+			);
+			return;
+		}
 	}
 
 	const slug = name.replace(/[/\\]+/g, "-");
@@ -147,7 +168,9 @@ async function createWorktree(
 		}
 	}
 
-	const created = await runGit(pi, root, ["worktree", "add", "-b", name, target]);
+	const created = branchExists
+		? await runGit(pi, root, ["worktree", "add", target, name])
+		: await runGit(pi, root, ["worktree", "add", "-b", name, target]);
 	if (!created.ok) {
 		emit(ctx, `git worktree add 失败:\n${lastLine(created.stderr) || lastLine(created.stdout)}`, "error");
 		return;
@@ -156,7 +179,7 @@ async function createWorktree(
 	const { cd, run } = launchCommand(target);
 	const opened = open && tryOpenTerminal(target);
 	const lines = [
-		`worktree 创建成功`,
+		`worktree 创建成功${branchExists ? "（复用已有分支）" : ""}`,
 		`  分支: ${name}`,
 		`  路径: ${target}`,
 		"",
@@ -192,6 +215,7 @@ async function removeWorktree(
 	ctx: ExtensionCommandContext,
 	name: string,
 	force: boolean,
+	deleteBranch: boolean,
 ): Promise<void> {
 	const root = await getRepoRoot(pi, ctx.cwd);
 	if (!root) {
@@ -203,13 +227,28 @@ async function removeWorktree(
 		(entry) => entry.branch === name || basename(entry.path) === name || samePath(entry.path, name),
 	);
 	if (!target) {
-		emit(
-			ctx,
-			`没有名为 ${name} 的 worktree。可用: ${entries
-				.map((entry) => (entry.detached ? basename(entry.path) : (entry.branch ?? basename(entry.path))))
-				.join(", ")}`,
-			"error",
-		);
+		const available =
+			entries
+				.map((entry) => `${entry.detached ? "(detached)" : (entry.branch ?? "?")} (${entry.path})`)
+				.join("\n  ") || "（无）";
+		const branchExists = (await runGit(pi, root, ["rev-parse", "--verify", `refs/heads/${name}`])).ok;
+		if (branchExists && deleteBranch) {
+			// No worktree to remove, but the branch is still there: honor --delete-branch.
+			const deleted = await runGit(pi, root, ["branch", force ? "-D" : "-d", name]);
+			emit(
+				ctx,
+				deleted.ok
+					? `没有名为 ${name} 的 worktree，已删除分支 ${name}。`
+					: `没有名为 ${name} 的 worktree；删除分支失败（${lastLine(deleted.stderr)}）。\n  强制删除: git branch -D ${name}`,
+				deleted.ok ? "info" : "error",
+			);
+			return;
+		}
+		const head = `没有名为 ${name} 的 worktree。`;
+		const tail = branchExists
+			? `分支 ${name} 仍然存在。\n  重新挂载: /worktree new ${name} --reuse\n  删除分支: /worktree remove ${name} --delete-branch（或 git branch -D ${name}）`
+			: `也没有同名分支。`;
+		emit(ctx, `${head}\n${tail}\n现有 worktree:\n  ${available}`, "error");
 		return;
 	}
 	const mainWorktree = entries.find((entry) => entry.isMain) ?? entries[0];
@@ -244,7 +283,20 @@ async function removeWorktree(
 		emit(ctx, `git worktree remove 失败:\n${lastLine(removed.stderr) || lastLine(removed.stdout)}`, "error");
 		return;
 	}
-	emit(ctx, `已删除 worktree: ${target.path}\n分支 ${target.branch ?? name} 保留，可用 git branch -D 删除。`);
+
+	const branch = target.branch;
+	let branchNote: string;
+	if (deleteBranch && branch) {
+		const deleted = await runGit(pi, root, ["branch", force ? "-D" : "-d", branch]);
+		branchNote = deleted.ok
+			? `分支 ${branch} 已删除。`
+			: `分支 ${branch} 未删除（${lastLine(deleted.stderr)}）。\n  强制删除: git branch -D ${branch}`;
+	} else if (branch) {
+		branchNote = `分支 ${branch} 保留。\n  一并删除: /worktree remove ${name} --delete-branch`;
+	} else {
+		branchNote = "该 worktree 处于 detached HEAD，没有分支可处理。";
+	}
+	emit(ctx, `已删除 worktree: ${target.path}\n${branchNote}`);
 }
 
 export async function worktreeCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext, args: string): Promise<void> {
@@ -262,7 +314,7 @@ export async function worktreeCommand(pi: ExtensionAPI, ctx: ExtensionCommandCon
 				emit(ctx, USAGE, "error");
 				return;
 			}
-			await createWorktree(pi, ctx, name, flags.has("--open") || flags.has("-o"));
+			await createWorktree(pi, ctx, name, flags.has("--open") || flags.has("-o"), flags.has("--reuse") || flags.has("-r"));
 			return;
 		}
 		case "list":
@@ -277,7 +329,13 @@ export async function worktreeCommand(pi: ExtensionAPI, ctx: ExtensionCommandCon
 				emit(ctx, USAGE, "error");
 				return;
 			}
-			await removeWorktree(pi, ctx, name, flags.has("--force") || flags.has("-f"));
+			await removeWorktree(
+				pi,
+				ctx,
+				name,
+				flags.has("--force") || flags.has("-f"),
+				flags.has("--delete-branch") || flags.has("-db"),
+			);
 			return;
 		}
 		case "help":
