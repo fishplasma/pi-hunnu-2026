@@ -22,15 +22,60 @@ import {
 } from "./sessions.ts";
 
 const USAGE = [
-	"用法:",
-	"  /worktree new <name> [--reuse] [--shared-sessions] [--open]",
-	"  /worktree list",
-	"  /worktree remove <name> [--force] [--delete-branch]",
+	"/worktree — git 工作目录管理",
 	"",
-	"--reuse           分支已存在时在它上面创建 worktree，而不是报错",
-	"--shared-sessions 与主工作树共用会话目录（默认各 worktree 独立）",
-	"--delete-branch   remove 时一并删除分支（未合并需要 --force）",
+	"  new <name>       新建 worktree 与同名分支（目录建在仓库旁：<仓库名>-<name>）",
+	"  list             列出所有 worktree、分支与最近会话",
+	"  remove <name>    删除 worktree（默认保留分支）",
+	"  help             显示本说明",
+	"",
+	"选项",
+	"  --reuse            new 时分支已存在则复用它（默认报错）",
+	"  --shared-sessions  new 时与主工作目录共用会话目录",
+	"  --open             new 后尝试在新终端打开",
+	"  --force            remove 时强制删除（丢弃未提交修改 / 未合并分支）",
+	"  --delete-branch    remove 时一并删除分支",
+	"",
+	"示例",
+	"  /worktree new feat-login",
+	"  /worktree remove feat-login --delete-branch",
 ].join("\n");
+
+const SUBCOMMAND_COMPLETIONS = [
+	{ value: "new", label: "new", description: "新建 worktree 与同名分支" },
+	{ value: "list", label: "list", description: "列出 worktree、分支与最近会话" },
+	{ value: "remove", label: "remove", description: "删除 worktree（默认保留分支）" },
+	{ value: "help", label: "help", description: "显示用法" },
+];
+
+const FLAG_COMPLETIONS: Record<string, { value: string; label: string; description: string }[]> = {
+	new: [
+		{ value: "--reuse", label: "--reuse", description: "分支已存在时复用它" },
+		{ value: "--shared-sessions", label: "--shared-sessions", description: "与主工作目录共用会话目录" },
+		{ value: "--open", label: "--open", description: "创建后在新终端打开" },
+	],
+	remove: [
+		{ value: "--force", label: "--force", description: "强制删除（丢弃未提交修改 / 未合并分支）" },
+		{ value: "--delete-branch", label: "--delete-branch", description: "一并删除分支" },
+	],
+};
+
+/** Argument completions for `/worktree`: subcommands, then flags of the chosen subcommand. */
+export function worktreeCompletions(prefix: string): { value: string; label: string; description?: string }[] | null {
+	const text = prefix.trimStart();
+	const spaceIndex = text.indexOf(" ");
+	if (spaceIndex === -1) {
+		const matches = SUBCOMMAND_COMPLETIONS.filter((item) => item.value.startsWith(text));
+		return matches.length > 0 ? matches : null;
+	}
+	const sub = text.slice(0, spaceIndex);
+	const rest = text.slice(spaceIndex + 1);
+	const flags = FLAG_COMPLETIONS[sub];
+	if (!flags) return null;
+	const lastToken = rest.split(/\s+/).pop() ?? "";
+	const matches = flags.filter((item) => item.value.startsWith(lastToken));
+	return matches.length > 0 ? matches : null;
+}
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
 
@@ -338,7 +383,12 @@ async function removeWorktree(
 
 export async function worktreeCommand(pi: ExtensionAPI, ctx: ExtensionCommandContext, args: string): Promise<void> {
 	const tokens = args.trim().split(/\s+/).filter(Boolean);
-	const sub = tokens[0] ?? "list";
+	const sub = tokens[0];
+	if (!sub) {
+		// First-use path: show the command reference instead of silently listing.
+		emit(ctx, USAGE);
+		return;
+	}
 	const rest = tokens.slice(1);
 	const flags = new Set(rest.filter((token) => token.startsWith("--")));
 	const positional = rest.filter((token) => !token.startsWith("--"));

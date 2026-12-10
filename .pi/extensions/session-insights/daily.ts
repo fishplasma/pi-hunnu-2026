@@ -60,6 +60,20 @@ const DATA_MARKER = /<!-- session-insights:data ([\s\S]*?)-->/;
 const BEGIN_MARKER = "<!-- session-insights:begin -->";
 const END_MARKER = "<!-- session-insights:end -->";
 
+const DAILY_COMPLETIONS = [
+	{ value: "--week", label: "--week", description: "生成周报（默认日报）" },
+	{ value: "--day", label: "--day", description: "生成日报（默认）" },
+	{ value: "--yes", label: "--yes", description: "跳过确认（非交互模式必须）" },
+];
+
+/** Complete `/daily` flags. Dates are free-form, so they get no candidates. */
+export function dailyCompletions(prefix: string): { value: string; label: string; description?: string }[] | null {
+	const lastToken = prefix.trimStart().split(/\s+/).pop() ?? "";
+	if (!lastToken.startsWith("-")) return null;
+	const matches = DAILY_COMPLETIONS.filter((item) => item.value.startsWith(lastToken));
+	return matches.length > 0 ? matches : null;
+}
+
 function emit(ctx: ExtensionCommandContext, text: string, type: "info" | "warning" | "error" = "info"): void {
 	if (ctx.hasUI) ctx.ui.notify(text, type);
 	else console.log(`[daily] ${text}`);

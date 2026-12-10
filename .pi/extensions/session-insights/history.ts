@@ -20,6 +20,18 @@ interface HistoryHit {
 const DEFAULT_LIMIT = 10;
 const MAX_SNIPPET = 120;
 
+const HISTORY_COMPLETIONS = [
+	{ value: "--limit", label: "--limit", description: "最多显示 N 条（默认 10，上限 50）" },
+];
+
+/** Complete `/history` flags. Keywords are free-form, so they get no candidates. */
+export function historyCompletions(prefix: string): { value: string; label: string; description?: string }[] | null {
+	const lastToken = prefix.trimStart().split(/\s+/).pop() ?? "";
+	if (!lastToken.startsWith("-")) return null;
+	const matches = HISTORY_COMPLETIONS.filter((item) => item.value.startsWith(lastToken));
+	return matches.length > 0 ? matches : null;
+}
+
 function emit(ctx: ExtensionCommandContext, text: string, type: "info" | "warning" | "error" = "info"): void {
 	if (ctx.hasUI) ctx.ui.notify(text, type);
 	else console.log(`[history] ${text}`);

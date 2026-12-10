@@ -10,6 +10,8 @@
 | `/daily [date] [--week] [--yes]` | 聚合指定日/周的会话与 git 提交，写入 `docs/journal/` |
 | `/history <keyword> [--limit N]` | 全量会话正文搜索，`ctx.ui.select` 选中后 `ctx.switchSession()` |
 
+首次使用直接输入 `/worktree`（不带参数）会打印完整用法；输入 `/worktree ` 后空一格会弹出子命令补全，`new --` / `remove --` 会补出对应选项。
+
 ## 数据来源
 
 - 会话：`~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<id>.jsonl`，只读解析；损坏行跳过。
@@ -43,6 +45,7 @@
 
 ```bash
 # 在项目根目录
+/worktree               # 首次使用：打印完整用法
 /worktree new feat-x
 /worktree list
 /worktree remove feat-x
