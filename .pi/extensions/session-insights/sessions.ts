@@ -118,6 +118,11 @@ function dedupePaths(paths: string[]): string[] {
 	return result;
 }
 
+/** Mirrors SessionManager's cwd-to-directory encoding: `C:\a\b` -> `--C--a-b--`. */
+export function encodeSessionDirName(cwd: string): string {
+	return `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+}
+
 export function listSessionFiles(roots: string[]): string[] {
 	const files: string[] = [];
 	for (const root of roots) {

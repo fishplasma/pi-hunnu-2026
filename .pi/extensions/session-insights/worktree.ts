@@ -12,6 +12,8 @@ import { basename, dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { getRepoRoot, lastLine, listWorktrees, runGit, samePath, type WorktreeEntry } from "./git.ts";
 import {
+	agentDir,
+	encodeSessionDirName,
 	formatDateTime,
 	latestSessionForCwd,
 	loadSessionIndex,
@@ -21,12 +23,13 @@ import {
 
 const USAGE = [
 	"用法:",
-	"  /worktree new <name> [--reuse] [--open]    创建 worktree（默认新建同名分支）",
-	"  /worktree list                             列出 worktree、分支与最近会话",
-	"  /worktree remove <name> [--force] [--delete-branch]  删除 worktree（默认保留分支）",
+	"  /worktree new <name> [--reuse] [--shared-sessions] [--open]",
+	"  /worktree list",
+	"  /worktree remove <name> [--force] [--delete-branch]",
 	"",
-	"--reuse          分支已存在时在它上面创建 worktree，而不是报错",
-	"--delete-branch  remove 时一并删除分支（未合并需要 --force）",
+	"--reuse           分支已存在时在它上面创建 worktree，而不是报错",
+	"--shared-sessions 与主工作树共用会话目录（默认各 worktree 独立）",
+	"--delete-branch   remove 时一并删除分支（未合并需要 --force）",
 ].join("\n");
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
@@ -58,17 +61,47 @@ async function confirmDirty(ctx: ExtensionCommandContext, title: string, message
 	return await ctx.ui.confirm(title, message);
 }
 
-function launchCommand(path: string): { cd: string; run: string } {
-	if (process.platform === "win32") {
-		return { cd: `cd /d "${path}"`, run: "pi" };
+function quotePath(value: string): string {
+	return `"${value}"`;
+}
+
+/**
+ * Repo root when pi was started from source (`pi-test.sh` runs
+ * `packages/coding-agent/src/cli.ts`). Undefined for installed/bundled builds.
+ */
+export function currentSourceRepoRoot(): string | undefined {
+	const script = process.argv[1];
+	if (!script) return undefined;
+	const normalized = script.replace(/\\/g, "/");
+	const marker = "/packages/coding-agent/src/";
+	const index = normalized.indexOf(marker);
+	return index > 0 ? script.slice(0, index) : undefined;
+}
+
+/** Command (without `cd`) that starts the same build the user is running now. */
+function startCommand(sharedSessionDir?: string): string {
+	const suffix = sharedSessionDir ? ` --session-dir ${quotePath(sharedSessionDir)}` : "";
+	const sourceRoot = currentSourceRepoRoot();
+	if (!sourceRoot) return `pi${suffix}`;
+	const launcher = process.platform === "win32" ? join(sourceRoot, "pi-test.bat") : join(sourceRoot, "pi-test.sh");
+	const prefix = process.platform === "win32" && process.env.PSModulePath ? "& " : "";
+	return `${prefix}${quotePath(launcher)}${suffix}`;
+}
+
+/** Lines shown to the user after `worktree new`, so the next launch uses the same build. */
+export function launchHint(target: string, sharedSessionDir?: string): string[] {
+	const lines = [`  cd ${quotePath(target)}`, `  ${startCommand(sharedSessionDir)}`];
+	if (currentSourceRepoRoot()) {
+		lines.push("  当前是 Dev（源码）构建：用同一启动器启动，避免误开安装版 pi。");
 	}
-	return { cd: `cd "${path}"`, run: "pi" };
+	return lines;
 }
 
 /** Best-effort terminal launch. Never throws: a missing terminal must not fail the command. */
-function tryOpenTerminal(path: string): boolean {
+function tryOpenTerminal(path: string, sharedSessionDir?: string): boolean {
 	try {
-		const { cd, run } = launchCommand(path);
+		const cd = `cd /d ${quotePath(path)}`;
+		const run = startCommand(sharedSessionDir);
 		if (process.platform === "win32") {
 			const child = spawn("cmd.exe", ["/d", "/s", "/c", `start "" cmd /k ${cd} && ${run}`], {
 				detached: true,
@@ -103,6 +136,7 @@ async function createWorktree(
 	name: string,
 	open: boolean,
 	reuse: boolean,
+	sharedSessions: boolean,
 ): Promise<void> {
 	if (!NAME_PATTERN.test(name) || name.includes("..") || name.endsWith("/")) {
 		emit(ctx, `无效的 worktree 名称: ${name}\n名称只能包含字母、数字、. _ - /，且不能以 - 或 / 开头。`, "error");
@@ -176,16 +210,19 @@ async function createWorktree(
 		return;
 	}
 
-	const { cd, run } = launchCommand(target);
-	const opened = open && tryOpenTerminal(target);
+	const mainPath = entries.find((entry) => entry.isMain)?.path ?? root;
+	// Opt-in: both worktrees read/write the main worktree's session directory.
+	const sharedDir = sharedSessions ? join(agentDir(), "sessions", encodeSessionDirName(mainPath)) : undefined;
+	const opened = open && tryOpenTerminal(target, sharedDir);
 	const lines = [
 		`worktree 创建成功${branchExists ? "（复用已有分支）" : ""}`,
 		`  分支: ${name}`,
 		`  路径: ${target}`,
 		"",
-		"在新目录启动 pi（会话按工作目录分组，因此是独立会话组）:",
-		`  ${cd}`,
-		`  ${run}`,
+		sharedDir
+			? "在新目录启动 pi（--shared-sessions：与主工作树共享同一个会话目录）:"
+			: "在新目录启动 pi（会话按工作目录分组，因此是独立会话组；需要共享会话用 --shared-sessions）:",
+		...launchHint(target, sharedDir),
 	];
 	if (open) lines.push("", opened ? "已尝试在新终端中打开。" : "未能自动打开终端，请复制上面的命令。");
 	emit(ctx, lines.join("\n"));
@@ -314,7 +351,14 @@ export async function worktreeCommand(pi: ExtensionAPI, ctx: ExtensionCommandCon
 				emit(ctx, USAGE, "error");
 				return;
 			}
-			await createWorktree(pi, ctx, name, flags.has("--open") || flags.has("-o"), flags.has("--reuse") || flags.has("-r"));
+			await createWorktree(
+				pi,
+				ctx,
+				name,
+				flags.has("--open") || flags.has("-o"),
+				flags.has("--reuse") || flags.has("-r"),
+				flags.has("--shared-sessions"),
+			);
 			return;
 		}
 		case "list":
