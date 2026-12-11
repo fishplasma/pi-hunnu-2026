@@ -3,7 +3,8 @@
  * 管理面板（provider-manager.ts）列出内置与自定义 provider；新建流程依次收集
  * 名称/端点/key，fetch 模型列表后经多选器（model-picker.ts）选择并编辑元信息，
  * 确认后经 pi.registerProvider 注册并写入用户 models.json（先读盘合并再写回）。
- * 自定义 provider 可删除；内置 provider 仅支持端点重定向。
+ * 自定义 provider 可删除；内置 provider 仅支持端点重定向。编辑流程逐项进行
+ * （自定义：端点 → API key → 模型管理；内置：仅端点），回车且未改/留空时该项保持不变并进入下一项。
  */
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
@@ -54,23 +55,72 @@ async function runManagerLoop(pi: ExtensionAPI, ctx: ExtensionCommandContext): P
 			if (added) carryStatus = `✓ provider "${added}" 已注册并写入 models.json`;
 			continue;
 		}
-		// 编辑端点：自定义 provider 更新其配置，内置 provider 写重定向覆盖。
-		const current = ctx.modelRegistry.getProvider(result.id)?.baseUrl ?? "";
-		const baseUrl = await ctx.ui.input(
-			`编辑端点：${result.id}（回车保持 ${current || "未设置"} 不变）`,
+		// 编辑流程逐项进行：回车且留空/未改时该项保持不变并进入下一项，Esc 放弃整个编辑（不写任何改动）。
+		// 自定义 provider 依次编辑端点与 API key；内置 provider 只有端点（写重定向覆盖）。
+		const config = loadUserProvider(result.id);
+		const current = ctx.modelRegistry.getProvider(result.id)?.baseUrl ?? config?.baseUrl ?? "";
+		const currentEndpoint = current.replace(/\/+$/, "");
+
+		const endpointInput = await ctx.ui.input(
+			`编辑端点：${result.id}（当前 ${current || "未设置"}；回车保持不变，Esc 放弃编辑）`,
 			current || "https://...",
 		);
-		if (baseUrl === undefined || baseUrl.trim() === "") continue;
-		const endpoint = baseUrl.trim().replace(/\/+$/, "");
-		if (endpoint === current.replace(/\/+$/, "")) continue;
-		if (loadUserProviderIds().includes(result.id)) {
-			const config = loadUserProvider(result.id);
-			if (config) await applyUserProvider(pi, result.id, { ...config, baseUrl: endpoint });
+		if (endpointInput === undefined) continue;
+		const endpointValue = endpointInput.trim().replace(/\/+$/, "");
+		const endpoint = endpointValue === "" ? currentEndpoint : endpointValue;
+
+		let apiKey: string;
+		if (config) {
+			const keyInput = await ctx.ui.input(
+				`编辑 API key：${result.id}（当前 ${config.apiKey.startsWith("$") ? config.apiKey : "已设置"}；回车保持不变，Esc 放弃编辑）`,
+				"sk-...",
+			);
+			if (keyInput === undefined) continue;
+			apiKey = keyInput.trim() === "" ? config.apiKey : keyInput.trim();
+		} else {
+			apiKey = "";
+		}
+
+		let models = config?.models ?? [];
+		if (config) {
+			// 模型管理：拉取端点列表并与现有模型合并（不在线上的已有模型也能继续管理），预选现有模型。
+			let ids = config.models.map((meta) => meta.id);
+			ctx.ui.notify("正在拉取模型列表……", "info");
+			try {
+				const fetched = await fetchModelList(endpoint, apiKey);
+				ids = [...new Set([...fetched.ids, ...ids])];
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				// 拉取失败不丢掉端点/key 的修改：保留原模型列表继续，或放弃整个编辑。
+				const proceed = await ctx.ui.confirm(
+					"拉取模型列表失败",
+					`${message}\n\n选择"是"保留原模型列表继续，选择"否"放弃整个编辑。`,
+				);
+				if (!proceed) continue;
+			}
+			const picked = await ctx.ui.custom<{ models: UserProviderConfig["models"] } | undefined>(
+				(tui, _theme, keybindings, done) => new ModelPicker(tui, ids, keybindings, (value) => done(value ?? undefined), config.models),
+				{ overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", margin: 0 } },
+			);
+			if (!picked) continue;
+			// 全不选视为保持原列表，防止误操作清空整个 provider。
+			models = picked.models.length === 0 ? config.models : picked.models;
+		}
+
+		const unchanged = config
+			? endpoint === currentEndpoint && apiKey === config.apiKey && JSON.stringify(models) === JSON.stringify(config.models)
+			: endpoint === currentEndpoint;
+		if (unchanged) {
+			carryStatus = `provider "${result.id}" 未做修改`;
+			continue;
+		}
+		if (config) {
+			await applyUserProvider(pi, result.id, { ...config, baseUrl: endpoint, apiKey, models });
 		} else {
 			saveProviderOverride(result.id, endpoint);
 			pi.registerProvider(result.id, { baseUrl: endpoint });
 		}
-		carryStatus = `✓ provider "${result.id}" 端点已更新`;
+		carryStatus = `✓ provider "${result.id}" 配置已更新`;
 	}
 }
 

@@ -63,11 +63,19 @@ export class ModelPicker implements Component {
 	private readonly kb: KeybindingsManager;
 	private readonly done: (result: ModelPickResult | undefined) => void;
 
-	constructor(tui: TUI, ids: string[], kb: KeybindingsManager, done: (result: ModelPickResult | undefined) => void) {
+	constructor(
+		tui: TUI,
+		ids: string[],
+		kb: KeybindingsManager,
+		done: (result: ModelPickResult | undefined) => void,
+		initial: UserModelMeta[] = [],
+	) {
 		this.tui = tui;
 		this.ids = ids;
 		this.kb = kb;
 		this.done = done;
+		// 编辑流程复用：预选 provider 现有模型，反选即删除，i 编辑元信息。
+		for (const meta of initial) this.selected.set(meta.id, meta);
 	}
 
 	invalidate(): void {
